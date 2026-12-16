@@ -399,7 +399,8 @@ function planStructure(targetBars, extraIntro = false, extraOutro = false, bridg
   const introBars = extraIntro ? 8 : 4;
   const outroBars = extraOutro ? 8 : 4;
   let best = null;
-  for (let n = 2; n <= 13; n++) {
+  // n=1이면 intro(4) + A(8) + outro(4) = 16마디. 짧게(1분 미만) 요청해도 24마디로 늘어나지 않게 한다.
+  for (let n = 1; n <= 13; n++) {
     const bridge = n >= 3 ? bridgeBars : 0;
     const total = introBars + 8 * n + bridge + outroBars;
     const diff = Math.abs(total - targetBars);
