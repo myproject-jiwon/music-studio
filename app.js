@@ -6,6 +6,7 @@ import {
 } from './engine.js';
 import { interpret } from './prompt.js';
 import { renderSong, wavBlob, midiBlob } from './render.js';
+import { initMelodyV2, melodyV2Ready } from './melody-v2.js';
 
 const FOCUS_ITEMS = [
   ['drums', '드럼'], ['bass', '베이스'], ['piano', '피아노'], ['guitar', '기타'],
@@ -360,7 +361,7 @@ function songSummaryHtml(song) {
     ['창의력', String(s.creativity)],
     ['강조', s.focus.length ? s.focus.join(', ') : '없음'],
     ['AI 멜로디', ai.enabled
-      ? `ON · tiny_melody_v1 (${ai.params.toLocaleString()} 파라미터 · 183.7KB→92KB) · 자유도 ${Number(ai.temperature).toFixed(2)}`
+      ? `ON · melody_v2 (${ai.params.toLocaleString()} 파라미터 · int8 408KB · ${(ai.trainSongs || 13200).toLocaleString()}곡) · 자유도 ${Number(ai.temperature).toFixed(2)}`
       : (ai.requested ? 'OFF (AI 오류로 알고리즘 대체)' : 'OFF')],
     ['그루브', song.meta.groove ? `Groove ${song.meta.groove.index} · ${song.meta.groove.name}` : '-'],
     ['필인', `강도 ${song.meta.fillIntensity} · ${song.meta.fillTypes.length ? song.meta.fillTypes.length + '종' : '없음'}`],
@@ -443,10 +444,29 @@ function timelineSeek(ev) {
 
 // --- 생성 실행 -------------------------------------------------------------
 
+let warming = false;
+
 async function generate(seedOverride = null) {
-  if (busy) return;
+  if (busy || warming) return;
   clearError();
   const panel = readPanel();
+
+  // melody_v2 가중치(418KB int8 + 31KB meta)는 첫 생성 때 한 번만 불러온다. 실패하면 compose 가 알고리즘 멜로디로 대체.
+  if (panel.aiMelody && !melodyV2Ready()) {
+    warming = true;
+    el.generate.disabled = true;
+    el.seedReroll.disabled = true;
+    setProgress('indeterminate', 'AI 멜로디 v2 모델 불러오는 중… (int8 408KB)');
+    try {
+      await initMelodyV2();
+    } catch (err) {
+      console.warn('melody_v2 load failed → 알고리즘 멜로디로 대체합니다:', err);
+    }
+    hideProgress();
+    el.generate.disabled = false;
+    el.seedReroll.disabled = false;
+    warming = false;
+  }
 
   let seed;
   if (seedOverride !== null && seedOverride !== undefined) seed = Math.trunc(Number(seedOverride));
@@ -552,7 +572,7 @@ async function generate(seedOverride = null) {
       line('시드 요약', badge),
       line('구간', `도입 ${arr.introBars}마디 · 하이라이트 ${arr.dropBars}마디 · 후반 ${arr.outroBars}마디 (총 ${song.bars}마디)`),
       line('AI 멜로디', m.ai.enabled
-        ? `ON · tiny_melody_v1 ${m.ai.params.toLocaleString()}p · 183.7KB→fp16 92KB · 온도 ${Number(m.ai.temperature).toFixed(2)} · 원본 ${m.ai.rawNotes}음 → 저장 ${m.ai.finalNotes}음`
+        ? `ON · melody_v2 ${m.ai.params.toLocaleString()}p · int8 408KB (418,080B) · ${(m.ai.trainSongs || 13200).toLocaleString()}곡 · 온도 ${Number(m.ai.temperature).toFixed(2)} · 원본 ${m.ai.rawNotes}음 → 저장 ${m.ai.finalNotes}음 · 구간 ${(m.ai.sectionKinds || []).join('/')}`
         : (m.ai.requested ? `OFF (오류: ${m.ai.error || '알 수 없음'})` : 'OFF')),
       line('그루브', m.groove ? `Groove ${m.groove.index} · ${m.groove.name}` : '-'),
       line('필인', `${m.fillCount}개: ${m.fillTypes.map((t) => ({

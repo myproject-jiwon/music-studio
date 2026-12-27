@@ -1,4 +1,4 @@
-// 183KB AI·변주·전체 시드 리믹스·도입/하이라이트/후반 구조·필인 테스트
+// melody_v2 AI·변주·전체 시드 리믹스·도입/하이라이트/후반 구조·필인 테스트
 //   node test/remix.test.mjs
 //
 // 실제 오디오 합성(악기·드럼을 Node에서 직접 섞음)으로 RMS 에너지와 오디오 해시를 확인한다.
@@ -9,7 +9,12 @@ import {
   compose, validateSong, summarizeSong, seedBadge, compactProgression, suggestArrangement, suggestTempo,
   GENRES, SR, renderInstrument, buildDrumKit, theory,
 } from '../engine.js';
-import { TINY_META, TINY_PARAMS, tinyDebugLogits, tinySamplePhrases, tinyModelInfo } from '../tiny-ai.js';
+import crypto from 'node:crypto';
+import {
+  melodyV2Info, melodyV2Ready, melodyV2LoadError, melodyV2SamplePhrases, melodyV2Forward,
+  melodyV2GenreIndex, melodyV2ModeIndex, melodyV2Energy, melodyV2SectionIndex,
+  MELODY_V2_PARAMS, MELODY_V2_BIN_BYTES, MELODY_V2_MODES, MELODY_V2_GENRES, MELODY_V2_SECTIONS, MELODY_V2_ENERGY,
+} from '../melody-v2.js';
 import { PROGRESSION_POOLS, GROOVE_POOLS, GENRE_REMIX } from '../variety-data.js';
 import { MAIN_FILL_TYPES, FILL_LABELS, buildMainFill, buildIntroBuild, buildOutroTransition } from '../drum-variety.js';
 
@@ -117,55 +122,131 @@ function hashSamples(data) {
 const db = (x) => Math.round(20 * Math.log10(x + 1e-12) * 10) / 10;
 
 // ===========================================================================
-console.log('\n1) 183KB 초소형 AI (tiny_melody_v1) 브라우저 JS 탑재');
+console.log('\n1) melody_v2 초소형 AI (408,570 파라미터 · int8 408KB · 13,200곡) 브라우저·Node JS 탑재');
 // ===========================================================================
-check('가중치: 원본 188,139B(float32) → fp16 92,196B, JS 모듈 123.9KB (100~190KB 범위)', () => {
-  const jsPath = new URL('../tiny-melody-weights.js', import.meta.url);
-  const st = fs.statSync(jsPath);
-  const info = tinyModelInfo();
-  assert.equal(TINY_META.sourceBytes, 188139);
-  assert.equal(TINY_META.fp16Bytes, 92196, `fp16 ${TINY_META.fp16Bytes}`);
-  assert.equal(TINY_PARAMS, 46098);
-  assert.ok(st.size >= 100 * 1024 && st.size <= 190 * 1024, `JS 파일 ${st.size}B`);
+function pcsMask(pcs) {
+  let m = 0;
+  for (const pc of pcs) m |= 1 << (((pc | 0) % 12 + 12) % 12);
+  return m >>> 0;
+}
+
+check('가중치: int8 418,080B (408.3KB) · meta 31KB · 408,570 파라미터 · int8 sha256 일치 · 8장르/5모드/5구간', () => {
+  const binPath = new URL('../melody_v2.bin', import.meta.url);
+  const metaPath = new URL('../melody_v2_meta.json', import.meta.url);
+  const bin = fs.readFileSync(binPath);
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  const info = melodyV2Info();
+  assert.equal(melodyV2Ready(), true, melodyV2LoadError() || 'melody_v2 not ready');
+  assert.equal(bin.length, MELODY_V2_BIN_BYTES);
+  assert.equal(bin.length, 418080, `bin ${bin.length}B`);
+  assert.equal(fs.statSync(metaPath).size, 31126, `meta ${fs.statSync(metaPath).size}B`);
+  assert.equal(info.params, MELODY_V2_PARAMS);
+  assert.equal(info.params, 408570);
+  assert.equal(meta.architecture.params, 408570);
+  assert.equal(meta.architecture.hidden, 192);
+  assert.equal(meta.architecture.num_layers, 2);
+  assert.equal(info.scheme, 'int8');
+  assert.equal(info.trainSongs, 13200);
+  assert.deepEqual(info.genres, MELODY_V2_GENRES);
+  assert.deepEqual(info.modes, MELODY_V2_MODES);
+  assert.deepEqual(info.sections, MELODY_V2_SECTIONS);
   assert.equal(info.genres.length, 8);
-  console.log(`      원본 ${info.sourceBytes.toLocaleString()}B → fp16 ${info.fp16Bytes.toLocaleString()}B · JS 파일 ${st.size.toLocaleString()}B · 파라미터 ${info.params.toLocaleString()}`);
+  assert.equal(info.modes.length, 5);
+  assert.equal(info.sections.length, 5);
+  const sha = crypto.createHash('sha256').update(bin).digest('hex');
+  assert.equal(sha, meta.weights.int8.sha256, 'sha256');
+  assert.equal(meta.weights.int8.bytes, bin.length);
+  console.log(`      int8 ${bin.length.toLocaleString()}B (${(bin.length / 1024).toFixed(1)}KB) · meta ${fs.statSync(metaPath).size.toLocaleString()}B · 파라미터 ${info.params.toLocaleString()} · 학습 ${info.trainSongs.toLocaleString()}곡/${info.trainPhrases.toLocaleString()}구간 · sha256 ${sha.slice(0, 12)}…`);
 });
 
-check('JS 순전파가 Python(numpy float32) 로짓과 일치 (최대 오차 < 0.02)', () => {
-  const vec = JSON.parse(fs.readFileSync(new URL('./tiny_vector.json', import.meta.url), 'utf8'));
-  const got = tinyDebugLogits({
-    genreIdx: vec.genreIdx, creativity: vec.creativity, kindIdx: vec.kindIdx,
-    roots: vec.roots, pcs: vec.pcs, tokens: vec.tokens,
+check('JS int8 순전파가 Python float32 로짓과 일치 (row0/row63 최대 오차 < 0.1, argmax 16/16)', () => {
+  const fx = JSON.parse(fs.readFileSync(new URL('./melody_v2_fixture.json', import.meta.url), 'utf8'));
+  const { logits } = melodyV2Forward({
+    genreIdx: fx.genre_idx, modeIdx: fx.mode_idx, tonicIdx: fx.tonic, sectionIdx: fx.section_idx,
+    creativity: fx.creativity, energy: fx.energy, roots: fx.cur_roots, masks: fx.cur_masks,
+    nextRoots: fx.next_roots, nextMasks: fx.next_masks, tokens: fx.prev_tokens,
   });
-  let maxErr = 0, sum = 0, cnt = 0;
-  for (let si = 0; si < vec.logitSteps.length; si++) {
-    const g = got[vec.logitSteps[si]], e = vec.logits[si];
-    for (let v = 0; v < 18; v++) {
-      const d = Math.abs(g[v] - e[v]);
-      if (d > maxErr) maxErr = d;
-      sum += d; cnt++;
-    }
+  let d0 = 0, d63 = 0;
+  for (let v = 0; v < 18; v++) {
+    d0 = Math.max(d0, Math.abs(logits[v] - fx.float32_logits_row0[v]));
+    d63 = Math.max(d63, Math.abs(logits[63 * 18 + v] - fx.float32_logits_row63[v]));
   }
-  assert.ok(maxErr < 0.02, `최대 오차 ${maxErr}`);
-  console.log(`      로짓 최대 오차 ${maxErr.toExponential(2)} · 평균 ${(sum / cnt).toExponential(2)}`);
+  let match = 0;
+  for (let t = 0; t < 16; t++) {
+    let best = 0, bv = -Infinity;
+    for (let v = 0; v < 18; v++) { const z = logits[t * 18 + v]; if (z > bv) { bv = z; best = v; } }
+    if (best === fx.float32_argmax_first16[t]) match++;
+  }
+  assert.ok(d0 < 0.1, `row0 최대 오차 ${d0}`);
+  assert.ok(d63 < 0.1, `row63 최대 오차 ${d63}`);
+  assert.equal(match, 16, `argmax ${match}/16`);
+  console.log(`      int8 ↔ float32: row0 Δ ${d0.toFixed(4)} · row63 Δ ${d63.toFixed(4)} · argmax ${match}/16`);
 });
 
-check('AI 샘플링: 같은 시드 두 번 → 같은 토큰열, 다른 시드 → 다른 토큰열', () => {
-  const phrase = [{ kind: 'A', roots: [5, 9, 0, 7], pcs: [[5, 9, 0, 4], [9, 0, 4, 7], [0, 4, 7, 11], [7, 11, 2, 5]] }];
-  const a = tinySamplePhrases({ genre: 'lofi', creativity: 0.6, phrases: phrase, seed: 42, temperature: 1.05 });
-  const b = tinySamplePhrases({ genre: 'lofi', creativity: 0.6, phrases: phrase, seed: 42, temperature: 1.05 });
-  const c = tinySamplePhrases({ genre: 'lofi', creativity: 0.6, phrases: phrase, seed: 43, temperature: 1.05 });
-  assert.deepEqual(Array.from(a.phrases[0].tokens), Array.from(b.phrases[0].tokens));
-  assert.notDeepEqual(Array.from(a.phrases[0].tokens), Array.from(c.phrases[0].tokens));
+check('v2 샘플링: 같은 시드 두 번 → 같은 토큰열, 다른 시드 → 다른 토큰열 · 시드 3개 토큰 Hamming 다양', () => {
+  const pcs = [[5, 9, 0, 4], [9, 0, 4, 7], [0, 4, 7, 11], [7, 11, 2, 5]];
+  const nextPcs = [[9, 0, 4, 7], [0, 4, 7, 11], [7, 11, 2, 5], [5, 9, 0, 4]];
+  const phrase = [{
+    kind: 'A', energy: 0.80,
+    roots: [5, 9, 0, 7], masks: pcs.map(pcsMask),
+    nextRoots: [9, 0, 7, 5], nextMasks: nextPcs.map(pcsMask),
+  }];
+  const base = { genre: 'lofi', mode: 'major', tonicPc: 5, creativity: 0.6, phrases: phrase, temperature: 1.05, topK: 10 };
+  const a = melodyV2SamplePhrases({ ...base, seed: 42 });
+  const b = melodyV2SamplePhrases({ ...base, seed: 42 });
+  const c = melodyV2SamplePhrases({ ...base, seed: 43 });
+  const ta = Array.from(a.phrases[0].tokens), tb = Array.from(b.phrases[0].tokens), tc = Array.from(c.phrases[0].tokens);
+  assert.deepEqual(ta, tb);
+  assert.notDeepEqual(ta, tc);
+  const seeds = [1, 2, 3].map((seed) => Array.from(melodyV2SamplePhrases({ ...base, seed }).phrases[0].tokens));
+  const hamming = (x, y) => x.reduce((s, v, i) => s + (v !== y[i] ? 1 : 0), 0) / x.length;
+  const diffs = [hamming(seeds[0], seeds[1]), hamming(seeds[0], seeds[2]), hamming(seeds[1], seeds[2])];
+  assert.ok(diffs.every((d) => d >= 0.25), `Hamming ${diffs.map((d) => d.toFixed(2))}`);
+  console.log(`      같은 시드 100% 동일 · 시드 3개 Hamming ${diffs.map((d) => (d * 100).toFixed(0) + '%').join(' / ')} · 토큰 ${ta.length}개`);
 });
 
-check('AI 멜로디 ON — 장르 8종 × 시드 2개 모두 화성 규칙 100% 통과', () => {
+check('v2 조건 매핑: 장르 8종 · 모드 5종 + 미지원 모드 안전 폴백(lydian→major, locrian→phrygian, harmonicMinor→minor) · 에너지 표', () => {
+  for (const g of MELODY_V2_GENRES) assert.ok(melodyV2GenreIndex(g) >= 0, g);
+  assert.equal(melodyV2GenreIndex('unknown'), -1);
+  assert.equal(melodyV2ModeIndex('major'), 0);
+  assert.equal(melodyV2ModeIndex('minor'), 1);
+  assert.equal(melodyV2ModeIndex('dorian'), 2);
+  assert.equal(melodyV2ModeIndex('mixolydian'), 3);
+  assert.equal(melodyV2ModeIndex('phrygian'), 4);
+  assert.equal(melodyV2ModeIndex('lydian'), melodyV2ModeIndex('major'));
+  assert.equal(melodyV2ModeIndex('locrian'), melodyV2ModeIndex('phrygian'));
+  assert.equal(melodyV2ModeIndex('harmonicMinor'), melodyV2ModeIndex('minor'));
+  assert.equal(melodyV2SectionIndex('intro'), 0);
+  assert.equal(melodyV2SectionIndex('A'), 1);
+  assert.equal(melodyV2SectionIndex('B'), 2);
+  assert.equal(melodyV2SectionIndex('C'), 3);
+  assert.equal(melodyV2SectionIndex('outro'), 4);
+  assert.equal(melodyV2Energy('intro'), 0.30);
+  assert.equal(melodyV2Energy('A', 0), 0.65);
+  assert.equal(melodyV2Energy('A', 1), 0.80);
+  assert.equal(melodyV2Energy('B', 0, false), 0.92);
+  assert.equal(melodyV2Energy('B', 0, true), 1.0);
+  assert.equal(melodyV2Energy('C'), 0.50);
+  assert.equal(melodyV2Energy('outro'), 0.30);
+  assert.deepEqual(MELODY_V2_ENERGY, { intro: 0.30, A_first: 0.65, A_later: 0.80, B: 0.92, B_last: 1.0, C: 0.50, outro: 0.30 });
+});
+
+check('AI 멜로디 ON — 장르 8종 × 시드 2개 모두 melody_v2 가 답하고 화성 규칙 100% 통과 (도입·후반 구간 포함)', () => {
   let count = 0;
   for (const genre of Object.keys(GENRES)) {
     for (const seed of [1, 42]) {
       const song = compose({ genre, seed, length: 45, creativity: 70, aiMelody: true, aiTemperature: 1.05, aiTopK: 10 });
       assert.equal(song.meta.ai.enabled, true, `${genre}/${seed} AI enabled`);
-      assert.equal(song.meta.ai.params, 46098);
+      assert.equal(song.meta.ai.model, 'melody_v2');
+      assert.equal(song.meta.ai.params, 408570);
+      assert.equal(song.meta.ai.binBytes, 418080);
+      assert.equal(song.meta.ai.scheme, 'int8');
+      assert.equal(song.meta.ai.trainSongs, 13200);
+      assert.ok(song.meta.ai.sectionKinds.includes('intro'), `${genre}/${seed} 도입 구간 멜로디 없음: ${song.meta.ai.sectionKinds}`);
+      assert.ok(song.meta.ai.sectionKinds.includes('outro'), `${genre}/${seed} 후반 구간 멜로디 없음: ${song.meta.ai.sectionKinds}`);
+      const wantPhrases = song.sections.reduce((s, sec) => s + Math.max(1, Math.ceil(sec.bars / 4)), 0);
+      assert.equal(song.meta.ai.phraseCount, wantPhrases, `${genre}/${seed} 구간 수 ${song.meta.ai.phraseCount} vs ${wantPhrases}`);
+      assert.ok(song.meta.ai.rawNotes > 0 && song.meta.ai.finalNotes > 0);
       const c = validateSong(song).checks;
       assert.equal(c.melodyScalePct, 100, `${genre}/${seed} 스케일 ${c.melodyScalePct}`);
       assert.equal(c.melodyStrongChordPct, 100, `${genre}/${seed} 강박 코드톤 ${c.melodyStrongChordPct}`);
@@ -177,7 +258,34 @@ check('AI 멜로디 ON — 장르 8종 × 시드 2개 모두 화성 규칙 100% 
       count++;
     }
   }
-  console.log(`      AI ON ${count}곡 전부 화성 검증 통과`);
+  console.log(`      AI ON ${count}곡 전부 melody_v2(408,570p · int8 408KB) · 도입/A/B/C/후반 구간 조건 · 화성 검증 100% 통과`);
+});
+
+check('melody_v2 에너지 조건: 하이라이트(B)가 도입·후반보다 촘촘하다 (마디당 멜로디 음표 수, 3개 시드)', () => {
+  const cases = [
+    { genre: 'lofi', seed: 101 }, { genre: 'lofi', seed: 202 }, { genre: 'lofi', seed: 303 },
+    { genre: 'edm', seed: 7 }, { genre: 'jazz', seed: 11 }, { genre: 'ambient', seed: 5 },
+  ];
+  const rows = [];
+  for (const { genre, seed } of cases) {
+    const song = compose({
+      genre, seed, length: 60, aiMelody: true, aiTemperature: 1.05,
+      arrangement: { introBars: 4, dropBars: 12, outroBars: 4 },
+    });
+    const melody = song.tracks.find((t) => t.role === 'melody' && !t.name.startsWith('Counter'));
+    assert.ok(melody, `${genre}/${seed} 멜로디 트랙 없음`);
+    const perBar = (kind) => {
+      const secs = song.sections.filter((s) => s.kind === kind);
+      const bars = secs.reduce((x, s) => x + s.bars, 0);
+      const notes = secs.reduce((x, s) => x + melody.notes.filter((n) => n.start >= s.startBar * 4 - 1e-6 && n.start < (s.startBar + s.bars) * 4 - 1e-6).length, 0);
+      return notes / Math.max(1, bars);
+    };
+    const intro = perBar('intro'), hi = perBar('B'), outro = perBar('outro');
+    assert.ok(hi > intro * 1.4, `${genre}/${seed} B ${hi.toFixed(1)}/마디 vs 도입 ${intro.toFixed(1)}/마디`);
+    assert.ok(hi > outro * 1.4, `${genre}/${seed} B ${hi.toFixed(1)}/마디 vs 후반 ${outro.toFixed(1)}/마디`);
+    rows.push(`${genre}#${seed} 도입 ${intro.toFixed(1)} < 하이라이트 ${hi.toFixed(1)} > 후반 ${outro.toFixed(1)}`);
+  }
+  console.log(`      마디당 멜로디 음표: ${rows.join(' | ')}`);
 });
 
 check('AI ON vs OFF(같은 시드) → 멜로디 음표가 실제로 다르다', () => {

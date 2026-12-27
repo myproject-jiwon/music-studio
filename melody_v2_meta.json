@@ -1,0 +1,1199 @@
+{
+  "format": "melody-v2",
+  "version": 2,
+  "created_at": "2026-12-27T09:50:46+09:00",
+  "name": "melody_v2",
+  "description": "조건 임베딩 + 2층 GRU(192) 멜로디 언어모델 — v1(1층 96, 46K)의 차세대판. 16분 격자·토큰(0=쉼,1=유지,2..17=절대 MIDI 69..84)·코드 pc(절대)는 v1과 완전히 같은 좌표계라 music-studio 엔진에 그대로 끼울 수 있다.",
+  "architecture": {
+    "type": "cond-emb + 2-layer GRU",
+    "num_layers": 2,
+    "hidden": 192,
+    "vocab": 18,
+    "tok_emb_dim": 24,
+    "genre_emb_dim": 12,
+    "mode_emb_dim": 12,
+    "tonic_emb_dim": 8,
+    "section_emb_dim": 12,
+    "cont_dim": 54,
+    "input_dim": 122,
+    "pitch_lo": 69,
+    "pitch_hi": 84,
+    "steps_per_phrase": 64,
+    "steps_per_bar": 16,
+    "bars_per_phrase": 4,
+    "params": 408570,
+    "gru_gate_order": [
+      "r",
+      "z",
+      "n"
+    ],
+    "gru_equations": {
+      "gi": "W_ih @ x_t + b_ih",
+      "gh": "W_hh @ h_{t-1} + b_hh",
+      "r": "sigmoid(gi[0:H] + gh[0:H])",
+      "z": "sigmoid(gi[H:2H] + gh[H:2H])",
+      "n": "tanh(gi[2H:3H] + r * gh[2H:3H])",
+      "h_t": "(1 - z) * n + z * h_{t-1}",
+      "logits": "W_out @ h1_t + b_out",
+      "note": "PyTorch nn.GRU와 같은 수식(게이트 순서 r,z,n). W 는 모두 (out, in) 행렬, x@W^T 로 곱한다. b_ih·b_hh 를 따로 더해야 정확히 같다."
+    },
+    "token_embedding_and_input": "x_t(122) = concat(tok_emb[prev_tok](24), genre_emb[genre](12), mode_emb[mode](12), tonic_emb[tonic](8), section_emb[section](12), cont_t(54))",
+    "output": "logits(18) = softmax → 토큰 0=쉼(REST), 1=유지(HOLD), 2..17=새 음(MIDI 69..84)",
+    "initial_state": "h0 = h1 = 0 (구간 첫 스텝). prev_tok at t=0 은 REST(0) 또는 이전 구간의 마지막 토큰. 구간을 이어 만들 때 h0,h1 과 prev_tok 을 다음 구간으로 넘긴다.",
+    "pitch_coordinates": "피치 토큰 2..17 = 절대 MIDI 69..84 (A4..C6), 코드 근음/구성음 pc = 절대 pc (0=C) — v1과 동일한 좌표계. 스케일(스케일 반음 간격)과 으뜸음은 mode_idx·tonic_idx 조건으로 주고, 그 둘로 절대 화음(루트 pc·구성음 pc)과 음역이 결정된다. 별도 이조/옥타브 접기 없이 토큰 값을 그대로 MIDI 음으로 쓰면 된다."
+  },
+  "condition": {
+    "genre": {
+      "size": 8,
+      "values": [
+        "lofi",
+        "ambient",
+        "citypop",
+        "jazz",
+        "synthwave",
+        "acoustic",
+        "edm",
+        "phonk"
+      ],
+      "embedding_tensor": "genre_emb"
+    },
+    "mode": {
+      "size": 5,
+      "values": [
+        "major",
+        "minor",
+        "dorian",
+        "mixolydian",
+        "phrygian"
+      ],
+      "embedding_tensor": "mode_emb",
+      "scales": {
+        "major": [
+          0,
+          2,
+          4,
+          5,
+          7,
+          9,
+          11
+        ],
+        "minor": [
+          0,
+          2,
+          3,
+          5,
+          7,
+          8,
+          10
+        ],
+        "dorian": [
+          0,
+          2,
+          3,
+          5,
+          7,
+          9,
+          10
+        ],
+        "mixolydian": [
+          0,
+          2,
+          4,
+          5,
+          7,
+          9,
+          10
+        ],
+        "phrygian": [
+          0,
+          1,
+          3,
+          5,
+          7,
+          8,
+          10
+        ]
+      },
+      "note": "스케일 반음 간격 (으뜸음 기준). 절대 스케일 pc = (tonic + scale[i]) % 12."
+    },
+    "tonic": {
+      "size": 12,
+      "values": [
+        "pc0",
+        "pc1",
+        "pc2",
+        "pc3",
+        "pc4",
+        "pc5",
+        "pc6",
+        "pc7",
+        "pc8",
+        "pc9",
+        "pc10",
+        "pc11"
+      ],
+      "embedding_tensor": "tonic_emb",
+      "note": "으뜸음 pitch class 0..11 (0=C, 1=C#, ..., 9=A)."
+    },
+    "section": {
+      "size": 5,
+      "values": [
+        "intro",
+        "A",
+        "B",
+        "C",
+        "outro"
+      ],
+      "embedding_tensor": "section_emb",
+      "note": "intro=도입, A=전개, B=하이라이트, C=브리지, outro=후반. energy(0~1)와 함께 쓴다."
+    },
+    "cont": {
+      "dim": 54,
+      "parts": [
+        {
+          "name": "creativity",
+          "range": [
+            0,
+            1
+          ],
+          "indices": [
+            0
+          ]
+        },
+        {
+          "name": "energy",
+          "range": [
+            0,
+            1
+          ],
+          "indices": [
+            1
+          ],
+          "note": "도입/후반 0.30 · A 0.65/0.80 · 브리지 C 0.50 · 하이라이트 B 0.92/1.0"
+        },
+        {
+          "name": "cur_chord_root",
+          "type": "onehot",
+          "size": 12,
+          "indices": [
+            2,
+            14
+          ],
+          "note": "현재 마디 코드 근음 pc (절대 pc, 0=C)"
+        },
+        {
+          "name": "cur_chord_pcs",
+          "type": "mask",
+          "size": 12,
+          "indices": [
+            14,
+            26
+          ],
+          "note": "현재 마디 코드 구성음 마스크 (bit pc)"
+        },
+        {
+          "name": "next_chord_root",
+          "type": "onehot",
+          "size": 12,
+          "indices": [
+            26,
+            38
+          ],
+          "note": "다음 마디 코드 근음 pc — 한 마디 미리 보기"
+        },
+        {
+          "name": "next_chord_pcs",
+          "type": "mask",
+          "size": 12,
+          "indices": [
+            38,
+            50
+          ],
+          "note": "다음 마디 코드 구성음 마스크"
+        },
+        {
+          "name": "pos",
+          "dim": 4,
+          "indices": [
+            50,
+            54
+          ],
+          "features": [
+            "step_in_bar / 16 (0..0.9375)",
+            "bar_in_phrase / 4 (0..0.75)",
+            "strong_beat: step % 8 == 0 (1·3박)",
+            "bar_start: step % 16 == 0"
+          ]
+        }
+      ]
+    },
+    "sections_energy_table": {
+      "intro": 0.3,
+      "A_first": 0.65,
+      "A_later": 0.8,
+      "B": 0.92,
+      "B_last": 1.0,
+      "C": 0.5,
+      "outro": 0.3
+    }
+  },
+  "vocab": {
+    "size": 18,
+    "rest": 0,
+    "hold": 1,
+    "pitch_tokens": "2..17 -> 절대 MIDI 69..84 (A4..C6). token = 2 + (pitch - 69), pitch = 69 + (token - 2)",
+    "pitch_lo": 69,
+    "pitch_hi": 84
+  },
+  "default_bin": "melody_v2.bin",
+  "default_scheme": "int8",
+  "weights": {
+    "default_alias_note": "melody_v2.bin 은 melody_v2_int8.bin 과 바이트 단위로 같은 파일(기본 권장 int8). meta.weights.int8.tensors 의 offset/scale_offset 을 그대로 쓰면 된다.",
+    "tensor_order": [
+      "tok_emb",
+      "genre_emb",
+      "mode_emb",
+      "tonic_emb",
+      "section_emb",
+      "W_ih_l0",
+      "W_hh_l0",
+      "b_ih_l0",
+      "b_hh_l0",
+      "W_ih_l1",
+      "W_hh_l1",
+      "b_ih_l1",
+      "b_hh_l1",
+      "W_out",
+      "b_out"
+    ],
+    "fp16": {
+      "file": "melody_v2_fp16.bin",
+      "bytes": 817148,
+      "magic": "MELV2F16",
+      "header_bytes": 8,
+      "dtype": "float16",
+      "bytes_per_param": 2,
+      "tensors": [
+        {
+          "name": "tok_emb",
+          "shape": [
+            18,
+            24
+          ],
+          "numel": 432,
+          "dtype": "float16",
+          "offset": 8,
+          "bytes": 864
+        },
+        {
+          "name": "genre_emb",
+          "shape": [
+            8,
+            12
+          ],
+          "numel": 96,
+          "dtype": "float16",
+          "offset": 872,
+          "bytes": 192
+        },
+        {
+          "name": "mode_emb",
+          "shape": [
+            5,
+            12
+          ],
+          "numel": 60,
+          "dtype": "float16",
+          "offset": 1064,
+          "bytes": 120
+        },
+        {
+          "name": "tonic_emb",
+          "shape": [
+            12,
+            8
+          ],
+          "numel": 96,
+          "dtype": "float16",
+          "offset": 1184,
+          "bytes": 192
+        },
+        {
+          "name": "section_emb",
+          "shape": [
+            5,
+            12
+          ],
+          "numel": 60,
+          "dtype": "float16",
+          "offset": 1376,
+          "bytes": 120
+        },
+        {
+          "name": "W_ih_l0",
+          "shape": [
+            576,
+            122
+          ],
+          "numel": 70272,
+          "dtype": "float16",
+          "offset": 1496,
+          "bytes": 140544
+        },
+        {
+          "name": "W_hh_l0",
+          "shape": [
+            576,
+            192
+          ],
+          "numel": 110592,
+          "dtype": "float16",
+          "offset": 142040,
+          "bytes": 221184
+        },
+        {
+          "name": "b_ih_l0",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "float16",
+          "offset": 363224,
+          "bytes": 1152
+        },
+        {
+          "name": "b_hh_l0",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "float16",
+          "offset": 364376,
+          "bytes": 1152
+        },
+        {
+          "name": "W_ih_l1",
+          "shape": [
+            576,
+            192
+          ],
+          "numel": 110592,
+          "dtype": "float16",
+          "offset": 365528,
+          "bytes": 221184
+        },
+        {
+          "name": "W_hh_l1",
+          "shape": [
+            576,
+            192
+          ],
+          "numel": 110592,
+          "dtype": "float16",
+          "offset": 586712,
+          "bytes": 221184
+        },
+        {
+          "name": "b_ih_l1",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "float16",
+          "offset": 807896,
+          "bytes": 1152
+        },
+        {
+          "name": "b_hh_l1",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "float16",
+          "offset": 809048,
+          "bytes": 1152
+        },
+        {
+          "name": "W_out",
+          "shape": [
+            18,
+            192
+          ],
+          "numel": 3456,
+          "dtype": "float16",
+          "offset": 810200,
+          "bytes": 6912
+        },
+        {
+          "name": "b_out",
+          "shape": [
+            18
+          ],
+          "numel": 18,
+          "dtype": "float16",
+          "offset": 817112,
+          "bytes": 36
+        }
+      ],
+      "sha256": "477835d7f5d5abb4737bae48702fe050fc3d891f33344454f105b8ad6ede2a59"
+    },
+    "int8": {
+      "file": "melody_v2_int8.bin",
+      "bytes": 418080,
+      "magic": "MELV2I8\\0",
+      "header_bytes": 8,
+      "dtype": "int8",
+      "keep_fp16_tensors": [],
+      "tensors": [
+        {
+          "name": "tok_emb",
+          "shape": [
+            18,
+            24
+          ],
+          "numel": 432,
+          "dtype": "int8",
+          "offset": 8,
+          "bytes": 432,
+          "scale_offset": 440,
+          "scale_shape": [
+            18
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 72
+        },
+        {
+          "name": "genre_emb",
+          "shape": [
+            8,
+            12
+          ],
+          "numel": 96,
+          "dtype": "int8",
+          "offset": 512,
+          "bytes": 96,
+          "scale_offset": 608,
+          "scale_shape": [
+            8
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 32
+        },
+        {
+          "name": "mode_emb",
+          "shape": [
+            5,
+            12
+          ],
+          "numel": 60,
+          "dtype": "int8",
+          "offset": 640,
+          "bytes": 60,
+          "scale_offset": 700,
+          "scale_shape": [
+            5
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 20
+        },
+        {
+          "name": "tonic_emb",
+          "shape": [
+            12,
+            8
+          ],
+          "numel": 96,
+          "dtype": "int8",
+          "offset": 720,
+          "bytes": 96,
+          "scale_offset": 816,
+          "scale_shape": [
+            12
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 48
+        },
+        {
+          "name": "section_emb",
+          "shape": [
+            5,
+            12
+          ],
+          "numel": 60,
+          "dtype": "int8",
+          "offset": 864,
+          "bytes": 60,
+          "scale_offset": 924,
+          "scale_shape": [
+            5
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 20
+        },
+        {
+          "name": "W_ih_l0",
+          "shape": [
+            576,
+            122
+          ],
+          "numel": 70272,
+          "dtype": "int8",
+          "offset": 944,
+          "bytes": 70272,
+          "scale_offset": 71216,
+          "scale_shape": [
+            576
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 2304
+        },
+        {
+          "name": "W_hh_l0",
+          "shape": [
+            576,
+            192
+          ],
+          "numel": 110592,
+          "dtype": "int8",
+          "offset": 73520,
+          "bytes": 110592,
+          "scale_offset": 184112,
+          "scale_shape": [
+            576
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 2304
+        },
+        {
+          "name": "b_ih_l0",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "int8",
+          "offset": 186416,
+          "bytes": 576,
+          "scale_offset": 186992,
+          "scale_shape": [
+            1
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 4
+        },
+        {
+          "name": "b_hh_l0",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "int8",
+          "offset": 186996,
+          "bytes": 576,
+          "scale_offset": 187572,
+          "scale_shape": [
+            1
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 4
+        },
+        {
+          "name": "W_ih_l1",
+          "shape": [
+            576,
+            192
+          ],
+          "numel": 110592,
+          "dtype": "int8",
+          "offset": 187576,
+          "bytes": 110592,
+          "scale_offset": 298168,
+          "scale_shape": [
+            576
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 2304
+        },
+        {
+          "name": "W_hh_l1",
+          "shape": [
+            576,
+            192
+          ],
+          "numel": 110592,
+          "dtype": "int8",
+          "offset": 300472,
+          "bytes": 110592,
+          "scale_offset": 411064,
+          "scale_shape": [
+            576
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 2304
+        },
+        {
+          "name": "b_ih_l1",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "int8",
+          "offset": 413368,
+          "bytes": 576,
+          "scale_offset": 413944,
+          "scale_shape": [
+            1
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 4
+        },
+        {
+          "name": "b_hh_l1",
+          "shape": [
+            576
+          ],
+          "numel": 576,
+          "dtype": "int8",
+          "offset": 413948,
+          "bytes": 576,
+          "scale_offset": 414524,
+          "scale_shape": [
+            1
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 4
+        },
+        {
+          "name": "W_out",
+          "shape": [
+            18,
+            192
+          ],
+          "numel": 3456,
+          "dtype": "int8",
+          "offset": 414528,
+          "bytes": 3456,
+          "scale_offset": 417984,
+          "scale_shape": [
+            18
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 72
+        },
+        {
+          "name": "b_out",
+          "shape": [
+            18
+          ],
+          "numel": 18,
+          "dtype": "int8",
+          "offset": 418056,
+          "bytes": 18,
+          "scale_offset": 418076,
+          "scale_shape": [
+            1
+          ],
+          "scale_dtype": "float32",
+          "scale_bytes": 4
+        }
+      ],
+      "sha256": "ceff82cc103a8f0c0f8e2bcb355969816ea4c2ab93a0f09d8b16be836a57a14a"
+    }
+  },
+  "quantization": {
+    "int8": {
+      "scheme": "symmetric per-row int8",
+      "rule": "2D 텐서는 행(axis 0)마다 float32 scale 1개(scale = max|row|/127): value[i,j] = int8[i,j] * scale[i]. 1D 텐서는 텐서 전체 scale 1개: value[j] = int8[j] * scale[0]. scale 은 같은 .bin 안 scale_offset 위치에 little-endian float32 로 저장(meta 의 tensors[].scale_offset 참고). dtype 이 float16 인 텐서는 int8 로 바꾸지 않은 것.",
+      "dequantize_js": "val = data[i*cols + j] * scale[i]  // 2D per-row;  1D: val = data[j] * scale[0]"
+    },
+    "fp16": {
+      "rule": "little-endian IEEE 754 binary16, 텐서 순서대로 이어 붙임. meta 의 tensors[].offset/numel."
+    }
+  },
+  "inference_notes": {
+    "sampling": "v1 sample()과 같은 규칙 권장: temperature(창의력 0→0.8 … 100→1.3), top_k(기본 10), 첫 구간 첫 2박(8스텝)은 쉼/유지 금지(force_first_note), 구간 사이 h·prev_tok 전달.",
+    "sections_energy": "intro/outro 0.30 · A 첫 번째 0.65, 이후 0.80 · B(하이라이트) 0.92, 마지막 B 1.0 · C 0.50. 연습된 energy 조건 값 범위(0.30~1.0) 안에서 곡 구조에 맞게 넣는다.",
+    "next_chord": "마지막 마디(step 48..63)의 다음 코드는 실제 곡의 다음 마디 코드. 곡 마지막 구간이면 같은 마디 코드를 반복 입력. 다음 마디 코드를 모르면 현재 마디 코드를 그대로 넣어도 된다.",
+    "postprocess": "생성 뒤 엔진의 화성 보정(스케일 스냅·강박 코드톤 스냅·단2도 충돌 스냅)과 validate_song 을 v1과 동일하게 거치는 것을 권장."
+  },
+  "data": {
+    "train_songs": 12000,
+    "engine_train_songs": 800,
+    "val_songs": 400,
+    "total_songs": 13200,
+    "train_phrases": 86043,
+    "val_phrases": 2550,
+    "combos": 400,
+    "genres": [
+      "lofi",
+      "ambient",
+      "citypop",
+      "jazz",
+      "synthwave",
+      "acoustic",
+      "edm",
+      "phonk"
+    ],
+    "modes": [
+      "major",
+      "minor",
+      "dorian",
+      "mixolydian",
+      "phrygian"
+    ],
+    "progressions_per_genre": 10,
+    "generation_seconds": 10.1,
+    "train_stats": {
+      "name": "train",
+      "phrases": 86043,
+      "mean_notes_per_phrase": 19.88,
+      "mean_hold_steps": 32.82,
+      "mean_rest_steps": 11.31,
+      "rest_step_pct": 17.7,
+      "onset_on_beat_pct": 55.9,
+      "onset_off8_pct": 29.3,
+      "onset_16th_syncopation_pct": 14.8,
+      "unique_4step_chunk_ratio_in_phrase": 0.785,
+      "call_response_phrases_pct": 20.1,
+      "octave_leap_phrases_pct": 13.5,
+      "octave_leaps_per_phrase": 0.162,
+      "by_genre_phrases": {
+        "lofi": 10400,
+        "ambient": 10343,
+        "citypop": 10867,
+        "jazz": 10803,
+        "synthwave": 10808,
+        "acoustic": 10577,
+        "edm": 11038,
+        "phonk": 11207
+      },
+      "by_mode_phrases": {
+        "major": 19950,
+        "minor": 19366,
+        "dorian": 15578,
+        "mixolydian": 15552,
+        "phrygian": 15597
+      },
+      "by_section_phrases": {
+        "intro": {
+          "phrases": 10448,
+          "mean_notes": 13.86,
+          "mean_rest_steps": 18.23,
+          "mean_hold_steps": 31.9
+        },
+        "A": {
+          "phrases": 26718,
+          "mean_notes": 19.78,
+          "mean_rest_steps": 9.88,
+          "mean_hold_steps": 34.33
+        },
+        "B": {
+          "phrases": 28585,
+          "mean_notes": 25.62,
+          "mean_rest_steps": 6.58,
+          "mean_hold_steps": 31.79
+        },
+        "C": {
+          "phrases": 8292,
+          "mean_notes": 16.63,
+          "mean_rest_steps": 13.49,
+          "mean_hold_steps": 33.88
+        },
+        "outro": {
+          "phrases": 12000,
+          "mean_notes": 13.86,
+          "mean_rest_steps": 18.19,
+          "mean_hold_steps": 31.95
+        }
+      },
+      "by_creativity_phrases": {
+        "0": 17167,
+        "25": 17655,
+        "50": 16790,
+        "75": 17387,
+        "100": 17044
+      },
+      "distinct_progressions": 80,
+      "distinct_genre_mode_prog_combos": 400,
+      "key_tonic_counts": {
+        "0": 8046,
+        "1": 6781,
+        "2": 7018,
+        "3": 6500,
+        "4": 7646,
+        "5": 7173,
+        "6": 6698,
+        "7": 7081,
+        "8": 6031,
+        "9": 8884,
+        "10": 7531,
+        "11": 6654
+      },
+      "by_source_phrases": {
+        "synthetic": 77835,
+        "engine": 8208
+      },
+      "synthetic_only": {
+        "phrases": 77835,
+        "distinct_progressions": 80,
+        "distinct_genre_mode_prog_combos": 400
+      }
+    }
+  },
+  "training": {
+    "created_at": "2026-12-27T09:43:12+09:00",
+    "model": {
+      "name": "melody_v2",
+      "architecture": "cond-emb(genre/mode/tonic/section) + 2-layer GRU(192)",
+      "params": 408570
+    },
+    "config": {
+      "epochs": 6,
+      "batch": 128,
+      "lr": 0.0025,
+      "seed": 0,
+      "threads": 4,
+      "optimizer": "Adam",
+      "grad_clip": 5.0,
+      "lr_schedule": "cosine to 0.1x"
+    },
+    "data": {
+      "train_phrases": 86043,
+      "val_phrases": 2550,
+      "train_songs": 12000,
+      "engine_train_songs": 800,
+      "val_songs": 400,
+      "total_songs": 13200,
+      "combos": 400,
+      "genres": [
+        "lofi",
+        "ambient",
+        "citypop",
+        "jazz",
+        "synthwave",
+        "acoustic",
+        "edm",
+        "phonk"
+      ],
+      "modes": [
+        "major",
+        "minor",
+        "dorian",
+        "mixolydian",
+        "phrygian"
+      ],
+      "progressions_per_genre": 10
+    },
+    "history": [
+      {
+        "epoch": 1,
+        "train_loss": 1.0376,
+        "train_acc": 0.6659,
+        "val_loss": 0.9428,
+        "val_acc": 0.679,
+        "lr": 0.002349,
+        "seconds_this_call": 34.2,
+        "best": true
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.8884,
+        "train_acc": 0.6954,
+        "val_loss": 0.9237,
+        "val_acc": 0.6825,
+        "lr": 0.001938,
+        "seconds_this_call": 10.6,
+        "best": true
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.8665,
+        "train_acc": 0.7006,
+        "val_loss": 0.9143,
+        "val_acc": 0.6846,
+        "lr": 0.001375,
+        "seconds_this_call": 33.7,
+        "best": true
+      },
+      {
+        "epoch": 4,
+        "train_loss": 0.8566,
+        "train_acc": 0.703,
+        "val_loss": 0.9104,
+        "val_acc": 0.6845,
+        "lr": 0.000813,
+        "seconds_this_call": 10.4,
+        "best": true
+      },
+      {
+        "epoch": 5,
+        "train_loss": 0.8501,
+        "train_acc": 0.7046,
+        "val_loss": 0.9073,
+        "val_acc": 0.6859,
+        "lr": 0.000401,
+        "seconds_this_call": 43.2,
+        "best": true
+      },
+      {
+        "epoch": 6,
+        "train_loss": 0.846,
+        "train_acc": 0.7057,
+        "val_loss": 0.9063,
+        "val_acc": 0.6861,
+        "lr": 0.00025,
+        "seconds_this_call": 20.2,
+        "best": true
+      }
+    ],
+    "best_val_loss": 0.9063,
+    "best_epoch": 6,
+    "last_train_loss": 0.846,
+    "train_seconds_total": 520.0,
+    "steps_total": 4038,
+    "params_file": "/workspace/music-engine/ai/v2/out/melody_v2_fp32.npz"
+  },
+  "metrics": {
+    "created_at": "2026-12-27T09:43:28+09:00",
+    "model_params": {
+      "v1": 46098,
+      "v2": 408570
+    },
+    "val_loss_comparison": {
+      "common_val_set": {
+        "description": "v1 원래 검증셋: 엔진 곡(held-out 시드 9000~9002, 8장르 × 5창의력), A/B/C 4마디 구간",
+        "phrases": 1213,
+        "v1_val_loss": 0.4837,
+        "v1_next_token_acc_pct": 84.06,
+        "v2_val_loss": 0.4466,
+        "v2_next_token_acc_pct": 84.89,
+        "v1_reported_best_val_loss": 0.4843
+      },
+      "v2_rich_val_set": {
+        "description": "v2 확장 검증셋: 8장르 × 5스케일 × 10진행 × 구조/에너지, 400곡 2,550구간 (v1은 조건 스키마가 없어 측정 불가)",
+        "phrases": 2550,
+        "v2_val_loss": 0.9063,
+        "v2_next_token_acc_pct": 68.61
+      }
+    },
+    "generation_comparison": {
+      "setup": "8장르 × 시드 8개(101~108) × 창의력 {50, 100} × 16마디(A-B) = 128곡 / 512구간. 엔진 반주·코드 동일, 멜로디만 v1/v2. temperature = 0.8+0.5·창의력/100 (50→1.05, 100→1.30), top_k=10, 첫 구간 첫 2박 음 시작 강제.",
+      "v1": {
+        "model": "v1_tiny_46K",
+        "songs": 128,
+        "phrases": 512,
+        "mean_notes_per_phrase": 22.93,
+        "raw_scale_pct": 99.27,
+        "raw_strong_chord_pct": 91.59,
+        "raw_minor2_clash_per_phrase": 0.574,
+        "raw_minor2_clash_pct_of_notes": 2.5,
+        "pitch_entropy_bits": 2.419,
+        "interval_entropy_bits": 2.802,
+        "ioi_entropy_bits": 1.824,
+        "unique_pitches_per_phrase": 6.62,
+        "same_pitch_repeat_pct": 24.0,
+        "mean_abs_interval": 2.2,
+        "interval_ge5_pct": 10.56,
+        "octave_leap_per_phrase": 0.012,
+        "chunk4_repeat_pct_in_phrase": 18.69,
+        "chunk4_repeat_pct_in_song": 39.29,
+        "onset_16th_syncopation_pct": 18.45,
+        "rest_step_pct": 9.01,
+        "hold_step_pct": 55.15,
+        "cross_seed_token_hamming_pct": 47.15,
+        "zero_note_phrases": 0,
+        "after_engine_postprocess": {
+          "songs_validated": 128,
+          "songs_passed": 128,
+          "pass_pct": 100.0,
+          "final_melody_scale_pct_mean": 100.0,
+          "final_melody_strong_chord_pct_mean": 100.0,
+          "final_minor2_clash_total": 0
+        }
+      },
+      "v2": {
+        "model": "v2_404K",
+        "songs": 128,
+        "phrases": 512,
+        "mean_notes_per_phrase": 25.51,
+        "raw_scale_pct": 99.89,
+        "raw_strong_chord_pct": 98.57,
+        "raw_minor2_clash_per_phrase": 0.086,
+        "raw_minor2_clash_pct_of_notes": 0.34,
+        "pitch_entropy_bits": 2.513,
+        "interval_entropy_bits": 2.901,
+        "ioi_entropy_bits": 1.811,
+        "unique_pitches_per_phrase": 7.03,
+        "same_pitch_repeat_pct": 22.25,
+        "mean_abs_interval": 2.46,
+        "interval_ge5_pct": 11.85,
+        "octave_leap_per_phrase": 0.195,
+        "chunk4_repeat_pct_in_phrase": 14.01,
+        "chunk4_repeat_pct_in_song": 29.05,
+        "onset_16th_syncopation_pct": 22.66,
+        "rest_step_pct": 10.86,
+        "hold_step_pct": 49.28,
+        "cross_seed_token_hamming_pct": 58.33,
+        "zero_note_phrases": 0,
+        "after_engine_postprocess": {
+          "songs_validated": 128,
+          "songs_passed": 128,
+          "pass_pct": 100.0,
+          "final_melody_scale_pct_mean": 100.0,
+          "final_melody_strong_chord_pct_mean": 100.0,
+          "final_minor2_clash_total": 0
+        }
+      }
+    },
+    "v2_modal_energy_eval": {
+      "overall": {
+        "phrases": 800,
+        "mean_notes": 21.89,
+        "scale_pct": 98.79,
+        "strong_chord_pct": 99.4,
+        "minor2_clash_per_phrase": 0.021,
+        "pitch_entropy_bits": 2.432,
+        "octave_leap_per_phrase": 0.113
+      },
+      "by_mode": {
+        "major": {
+          "phrases": 160,
+          "mean_notes": 21.9,
+          "scale_pct": 99.12,
+          "strong_chord_pct": 99.51,
+          "minor2_clash_per_phrase": 0.019,
+          "pitch_entropy_bits": 2.429,
+          "octave_leap_per_phrase": 0.15
+        },
+        "minor": {
+          "phrases": 160,
+          "mean_notes": 22.24,
+          "scale_pct": 97.7,
+          "strong_chord_pct": 99.51,
+          "minor2_clash_per_phrase": 0.019,
+          "pitch_entropy_bits": 2.456,
+          "octave_leap_per_phrase": 0.15
+        },
+        "dorian": {
+          "phrases": 160,
+          "mean_notes": 21.74,
+          "scale_pct": 98.82,
+          "strong_chord_pct": 99.02,
+          "minor2_clash_per_phrase": 0.031,
+          "pitch_entropy_bits": 2.428,
+          "octave_leap_per_phrase": 0.05
+        },
+        "mixolydian": {
+          "phrases": 160,
+          "mean_notes": 22.14,
+          "scale_pct": 98.64,
+          "strong_chord_pct": 99.21,
+          "minor2_clash_per_phrase": 0.019,
+          "pitch_entropy_bits": 2.436,
+          "octave_leap_per_phrase": 0.087
+        },
+        "phrygian": {
+          "phrases": 160,
+          "mean_notes": 21.44,
+          "scale_pct": 99.71,
+          "strong_chord_pct": 99.8,
+          "minor2_clash_per_phrase": 0.019,
+          "pitch_entropy_bits": 2.41,
+          "octave_leap_per_phrase": 0.125
+        }
+      },
+      "by_section": {
+        "intro": {
+          "phrases": 136,
+          "mean_notes": 15.04,
+          "scale_pct": 99.12,
+          "strong_chord_pct": 100.0,
+          "minor2_clash_per_phrase": 0.015,
+          "pitch_entropy_bits": 2.252,
+          "octave_leap_per_phrase": 0.059
+        },
+        "A": {
+          "phrases": 296,
+          "mean_notes": 21.48,
+          "scale_pct": 98.65,
+          "strong_chord_pct": 99.13,
+          "minor2_clash_per_phrase": 0.027,
+          "pitch_entropy_bits": 2.465,
+          "octave_leap_per_phrase": 0.105
+        },
+        "B": {
+          "phrases": 255,
+          "mean_notes": 27.96,
+          "scale_pct": 98.78,
+          "strong_chord_pct": 99.34,
+          "minor2_clash_per_phrase": 0.024,
+          "pitch_entropy_bits": 2.544,
+          "octave_leap_per_phrase": 0.173
+        },
+        "C": {
+          "phrases": 65,
+          "mean_notes": 17.97,
+          "scale_pct": 98.54,
+          "strong_chord_pct": 99.72,
+          "minor2_clash_per_phrase": 0.015,
+          "pitch_entropy_bits": 2.327,
+          "octave_leap_per_phrase": 0.062
+        },
+        "outro": {
+          "phrases": 48,
+          "mean_notes": 16.88,
+          "scale_pct": 99.51,
+          "strong_chord_pct": 99.61,
+          "minor2_clash_per_phrase": 0.0,
+          "pitch_entropy_bits": 2.285,
+          "octave_leap_per_phrase": 0.062
+        }
+      },
+      "songs": 160,
+      "phrases_used_per_song": 5
+    },
+    "v1_meta_train_result": {
+      "elapsed_s": 95.3,
+      "best_val_loss": 0.4843,
+      "last": {
+        "epoch": 10,
+        "train_loss": 0.4699,
+        "train_acc": 0.8426,
+        "val_loss": 0.4843,
+        "val_acc": 0.8404,
+        "lr": 0.0003,
+        "seconds": 4.7
+      }
+    },
+    "elapsed_seconds": 8.0,
+    "export_check": {
+      "checked_at": "2026-12-27T09:50:48+09:00",
+      "numpy_ref_vs_float32": {
+        "fp16": {
+          "max_abs_logit_diff": 0.0046,
+          "argmax_token_agreement_pct": 100.0,
+          "greedy_token_agreement_pct": 100.0
+        },
+        "int8": {
+          "max_abs_logit_diff": 0.121105,
+          "argmax_token_agreement_pct": 99.61,
+          "greedy_token_agreement_pct": 99.61
+        }
+      },
+      "val_loss_v2set": {
+        "float32": {
+          "loss": 0.9063,
+          "acc": 0.6861
+        },
+        "fp16": {
+          "loss": 0.9063,
+          "acc": 0.6861
+        },
+        "int8": {
+          "loss": 0.9063,
+          "acc": 0.6862
+        },
+        "val_phrases": 2550
+      }
+    }
+  }
+}

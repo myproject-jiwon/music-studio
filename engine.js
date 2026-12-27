@@ -13,9 +13,10 @@
 import { DATA } from './engine-data.js';
 import { GENRE_REMIX, PROGRESSION_POOLS, GROOVE_POOLS, GROOVE_LABELS } from './variety-data.js';
 import {
-  tinySamplePhrases, tinyGenreIndex, tinyTokensToNotes,
-  TINY_META, TINY_PARAMS, TINY_SOURCE_BYTES,
-} from './tiny-ai.js';
+  melodyV2SamplePhrases, melodyV2GenreIndex, melodyV2ModeIndex, melodyV2Energy,
+  MELODY_V2_PARAMS, MELODY_V2_BIN_BYTES, MELODY_V2_TRAIN_SONGS, MELODY_V2_TRAIN_PHRASES,
+  MELODY_V2_SCHEME,
+} from './melody-v2.js';
 import {
   MAIN_FILL_TYPES, FILL_LABELS, buildMainFill, buildIntroBuild, buildOutroTransition,
 } from './drum-variety.js';
@@ -1835,49 +1836,71 @@ function focusTargetIndices(tracks, focusNorm) {
   return idxs;
 }
 
-// --- 초소형 AI 멜로디 + AI·알고리즘 변주 ------------------------------------
+// --- 초소형 AI 멜로디 (melody_v2) + AI·알고리즘 변주 ------------------------
 
-function composeAiMelody(pcfg, key, genre, sections, barChords, seed, creativity, aiTemperature, aiTopK, defaultKey, focusMelody) {
+function pcsToMask(pcs) {
+  let m = 0;
+  for (const pc of pcs || []) m |= 1 << (((pc | 0) % 12 + 12) % 12);
+  return m >>> 0;
+}
+
+function composeAiMelody(pcfg, key, genre, sections, barChords, seed, creativity, aiTemperature, aiTopK, focusMelody) {
   const lo = Number(pcfg.range[0]);
   const hi = Number(pcfg.range[1]);
   const gate = Number(pcfg.gate ?? 0.92);
   const baseVel = Number(pcfg.velocity ?? 78);
-  const diff = key.tonicPc - defaultKey.tonicPc;
-  const delta = ((diff + 6) % 12 + 12) % 12 - 6; // -6..+5 반음
+  const genreIdx = melodyV2GenreIndex(genre);
+  if (genreIdx < 0) throw new Error(`melody_v2 has no genre: ${genre}`);
+  // v2 는 절대 MIDI 69~84 · 절대 pc 좌표계 + 으뜸음(tonic)·스케일 모드 조건이라 v1 같은 이조가 필요 없다.
+  const modeIdx = melodyV2ModeIndex(key.mode);
+  const tonicPc = ((key.tonicPc % 12) + 12) % 12;
+  let lastBIdx = -1;
+  for (let i = sections.length - 1; i >= 0; i--) { if (sections[i].kind === 'B') { lastBIdx = i; break; } }
+  const chordAt = (bar) => barChords[Math.max(0, Math.min(barChords.length - 1, bar))] || barChords[0];
   const refs = [];
-  for (const sec of sections) {
-    if (!['A', 'B', 'C'].includes(sec.kind)) continue;
+  for (let si = 0; si < sections.length; si++) {
+    const sec = sections[si];
+    if (!['intro', 'A', 'B', 'C', 'outro'].includes(sec.kind)) continue;
     const nPhr = Math.max(1, Math.ceil(sec.bars / 4));
+    const energy = melodyV2Energy(sec.kind, sec.occurrence ?? 0, si === lastBIdx);
     for (let ph = 0; ph < nPhr; ph++) {
       const startBar = sec.startBar + ph * 4;
       const barsInPhrase = Math.min(4, sec.startBar + sec.bars - startBar);
-      const roots = [], pcs = [];
+      const roots = [], masks = [], nextRoots = [], nextMasks = [];
       for (let b = 0; b < 4; b++) {
-        const chord = barChords[Math.min(barChords.length - 1, startBar + b)] || barChords[startBar];
-        roots.push((((chord.rootPc - delta) % 12) + 12) % 12);
-        pcs.push(chord.pcs.map((pc) => (((pc - delta) % 12) + 12) % 12));
+        const chord = chordAt(startBar + b);
+        const next = chordAt(startBar + b + 1); // 한 마디 미리 보기 (곡 끝이면 마지막 마디 코드 반복)
+        roots.push(((chord.rootPc % 12) + 12) % 12);
+        masks.push(pcsToMask(chord.pcs));
+        nextRoots.push(((next.rootPc % 12) + 12) % 12);
+        nextMasks.push(pcsToMask(next.pcs));
       }
-      refs.push({ kind: sec.kind, roots, pcs, startBar, barsInPhrase, energy: sec.energy, secEndBeat: (startBar + barsInPhrase) * 4 });
+      refs.push({
+        kind: sec.kind, roots, masks, nextRoots, nextMasks, energy,
+        startBar, barsInPhrase, secEndBeat: (startBar + barsInPhrase) * 4,
+      });
     }
   }
   const rng = rngFor(seed, `ai:melody:${creativity}`);
-  const gen = tinySamplePhrases({
-    genre, creativity: creativity / 100.0,
-    phrases: refs.map((r) => ({ kind: r.kind, roots: r.roots, pcs: r.pcs })),
+  const gen = melodyV2SamplePhrases({
+    genre, genreIdx, modeIdx, tonicPc, creativity: creativity / 100.0,
+    phrases: refs.map((r) => ({
+      kind: r.kind, energy: r.energy, roots: r.roots, masks: r.masks, nextRoots: r.nextRoots, nextMasks: r.nextMasks,
+    })),
     temperature: aiTemperature === null || aiTemperature === undefined || aiTemperature === '' ? null : Number(aiTemperature),
     topK: aiTopK === null || aiTopK === undefined ? 10 : Number(aiTopK),
-    seed, rng, forceFirstNote: true,
+    seed, rng: () => rng.random(), forceFirstNote: true,
   });
   const rawNotes = [];
   for (let i = 0; i < refs.length; i++) {
     const ref = refs[i];
     const phrase = gen.phrases[i];
-    const modelNotes = tinyTokensToNotes(phrase.tokens, TINY_META.pitchLo);
+    const modelNotes = phrase.notes; // [{startStep, steps, pitch}] 절대 MIDI 69..84 그대로
     for (const n of modelNotes) {
       const startBeat = ref.startBar * 4.0 + n.startStep * 0.25;
       if (startBeat >= ref.secEndBeat - 1e-9) continue;
       const dur = Math.min(n.steps * 0.25, ref.secEndBeat - startBeat);
-      rawNotes.push({ start: startBeat, dur, pitch: n.pitch + delta });
+      rawNotes.push({ start: startBeat, dur, pitch: n.pitch });
     }
   }
   const secEnergyByBar = [];
@@ -1903,9 +1926,12 @@ function composeAiMelody(pcfg, key, genre, sections, barChords, seed, creativity
     out.push({ start: raw.start, duration: d, pitch: p, velocity: vel, drum: null });
   }
   const stats = {
-    model: 'tiny_melody_v1', params: TINY_PARAMS, sourceBytes: TINY_SOURCE_BYTES,
-    genre, phraseCount: refs.length, rawNotes: rawNotes.length, finalNotes: out.length,
-    temperature: gen.temperature, topK: gen.topK, deltaSemitone: delta,
+    model: 'melody_v2', params: MELODY_V2_PARAMS, binBytes: MELODY_V2_BIN_BYTES, scheme: MELODY_V2_SCHEME,
+    trainSongs: MELODY_V2_TRAIN_SONGS, trainPhrases: MELODY_V2_TRAIN_PHRASES,
+    genre, genreIdx, mode: key.mode, modeIdx, tonicPc,
+    sectionKinds: [...new Set(refs.map((r) => r.kind))],
+    phraseCount: refs.length, rawNotes: rawNotes.length, finalNotes: out.length,
+    temperature: gen.temperature, topK: gen.topK,
   };
   return { notes: out, stats };
 }
@@ -2184,7 +2210,7 @@ export function compose(opts = {}) {
       if (aiMelody) {
         try {
           const aiRes = composeAiMelody(pcfg, key, genre, sections, barChords, seedInt, creat,
-            aiTemperature, aiTopK, defaultKey, focusHere);
+            aiTemperature, aiTopK, focusHere);
           if (aiRes.notes.length) { notes = aiRes.notes; aiStats = aiRes.stats; }
         } catch (err) {
           aiStats = { error: String((err && err.message) || err) };
