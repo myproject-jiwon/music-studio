@@ -81,10 +81,64 @@
         <label>강조 악기 (여러 개 가능)</label>
         <div class="checks" id="focus"></div>
       </div>
+
+      <div class="full ai-box">
+        <label for="ai-melody">AI 멜로디 (183KB GRU) — 브라우저에서 도는 초소형 신경망</label>
+        <div class="ai-row">
+          <label class="inline-check"><input type="checkbox" id="ai-melody" checked> <span>AI 멜로디 켜기</span></label>
+          <div class="slider-row ai-temp-row">
+            <span class="slider-name">AI 자유도</span>
+            <input id="ai-temp" type="range" min="0.3" max="1.8" step="0.05" value="1.05">
+            <span class="slider-value" id="ai-temp-value">1.05</span>
+          </div>
+        </div>
+        <p class="field-note">원본 tiny_melody_v1.npz(183.7KB, float32 46,098 파라미터)를 fp16 92KB로 담았습니다 · 외부 요청 없이 100% 로컬 · 자유도가 낮으면 안정적, 높으면 자유분방.</p>
+      </div>
+
+      <div class="full arrangement-box">
+        <div class="arr-head">
+          <label>도입 · 하이라이트 · 후반 길이 (마디)</label>
+          <span class="field-note" id="struct-status">자동 밸런스(시드·길이에 맞춰 바뀜)</span>
+          <button class="link-btn" type="button" id="struct-auto">자동으로</button>
+        </div>
+        <div class="slider-row">
+          <span class="slider-name">도입</span>
+          <input id="intro-bars" type="range" min="2" max="16" step="1" value="4" aria-label="도입 마디">
+          <span class="slider-value wide" id="intro-bars-label">4마디 (~8초)</span>
+        </div>
+        <div class="slider-row">
+          <span class="slider-name">하이라이트</span>
+          <input id="drop-bars" type="range" min="4" max="32" step="1" value="12" aria-label="하이라이트 마디">
+          <span class="slider-value wide" id="drop-bars-label">12마디 (~23초)</span>
+        </div>
+        <div class="slider-row">
+          <span class="slider-name">후반</span>
+          <input id="outro-bars" type="range" min="2" max="16" step="1" value="4" aria-label="후반 마디">
+          <span class="slider-value wide" id="outro-bars-label">4마디 (~8초)</span>
+        </div>
+        <p class="field-note" id="arrangement-total">총 20마디 · ~39초 · 도입은 필터가 서서히 열리고 브레스 컷 뒤 하이라이트가 터집니다.</p>
+        <div class="slider-row">
+          <span class="slider-name">필인 강도</span>
+          <input id="fill-intensity" type="range" min="0" max="100" step="5" value="60">
+          <span class="slider-value wide" id="fill-intensity-value">60 · 중</span>
+        </div>
+        <p class="field-note">슬라이더를 움직이면 그 값으로 고정되고, 시드를 바꿔도 길이는 그대로 유지됩니다.</p>
+      </div>
+    </div>
+
+    <div class="seed-bar">
+      <button class="btn btn-primary" type="button" id="seed-reroll">🎲 시드 변경 (전체 리믹스)</button>
+      <label class="inline-check"><input type="checkbox" id="auto-seed" checked> <span>매번 새 시드로 생성</span></label>
+      <span class="seed-input-wrap">
+        <label for="seed">현재 시드</label>
+        <input id="seed" type="number" min="0" step="1" placeholder="자동">
+      </span>
+      <p id="seed-badge" class="badge">Seed — · 곡 만들기를 누르면 여기에 요약이 뜹니다</p>
+      <p class="field-note seed-hint">같은 시드로 다시 들으려면 ‘매번 새 시드로 생성’을 끄고 곡 만들기(또는 시드 값을 직접 입력). 시드가 바뀌면 키·스케일 모드·BPM·코드 진행·그루브·음색·AI 멜로디가 전부 바뀝니다.</p>
     </div>
 
     <details>
-      <summary>세부 조절 — 밝기·리버브·딜레이·섹션·시드·끄기</summary>
+      <summary>세부 조절 — 밝기·리버브·딜레이·스윙·섹션·끄기</summary>
       <div class="grid three" style="margin-top:16px">
         <div class="full">
           <label for="brightness">밝기 — 왼쪽은 어둡게, 오른쪽은 밝게</label>
@@ -111,14 +165,6 @@
           <p class="field-note">섹션을 적으면 길이 대신 그 구조가 곡 길이를 정합니다(A·B 8마디, intro·outro·C 4마디).</p>
         </div>
         <div class="full">
-          <label for="seed">시드</label>
-          <div class="prompt-row">
-            <input id="seed" type="number" min="0" step="1" placeholder="비우면 매번 새 곡(마이크로초)">
-            <button class="btn" type="button" id="seed-random">새 시드</button>
-          </div>
-          <p class="field-note">같은 시드·같은 설정이면 언제나 같은 곡이 나옵니다.</p>
-        </div>
-        <div class="full">
           <label>끄기 (파트 빼기)</label>
           <div class="checks" id="parts-off"></div>
         </div>
@@ -143,9 +189,14 @@
   <!-- 4. 결과 -->
   <section class="block" id="result" hidden>
     <h2>4 · 결과</h2>
+    <p class="badge result-badge" id="result-badge"></p>
     <h3 id="song-title"></h3>
     <dl class="meta" id="song-meta"></dl>
     <audio id="player" controls preload="none"></audio>
+    <div class="timeline-wrap" id="timeline-wrap">
+      <div class="timeline-track" id="timeline-track" role="slider" aria-label="곡 구간 타임라인"></div>
+      <div class="timeline-info"><span id="timeline-now">도입 · 하이라이트 · 후반</span><span id="timeline-time">0:00 / 0:00</span></div>
+    </div>
     <div class="actions">
       <a class="btn" id="download-wav" download>WAV 내려받기</a>
       <a class="btn" id="download-mid" download>MIDI 내려받기</a>
@@ -162,7 +213,7 @@
 
   <footer>
     <p>합성은 브라우저의 Web Audio(OfflineAudioContext)에서 합니다. 악기는 샘플 대신 수식(FM·가산·노이즈)으로 만들기 때문에 실제 피아노·기타보다 단순한 소리입니다. 렌더 시간은 기기 성능에 따릅니다.</p>
-    <p>엔진 원본: music-engine (Python). 이 페이지는 그 음악 로직을 JavaScript로 옮긴 것입니다 · <a href="https://github.com/myproject-jiwon/music-studio">myproject-jiwon/music-studio</a></p>
+    <p>183KB 초소형 AI(GRU 46,098 파라미터)는 fp16 92KB로 이 페이지 안에 들어 있어 외부 요청 없이 100% 브라우저에서 돕니다. 엔진 원본: music-engine (Python) · <a href="https://github.com/myproject-jiwon/music-studio">myproject-jiwon/music-studio</a></p>
   </footer>
 
 </main>

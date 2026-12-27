@@ -12,7 +12,7 @@
 
 import assert from 'node:assert/strict';
 import {
-  compose, validateSong, GENRES, SR, encodeWav, encodeMidi,
+  compose, validateSong, GENRES, SR, encodeWav, encodeMidi, theory,
   renderInstrument, INSTRUMENT_NAMES, buildDrumKit, DRUM_NAMES, makeReverbIR, makeVinyl,
 } from '../engine.js';
 
@@ -156,16 +156,25 @@ check('섹션 합계 = 전체 마디, 마커 개수 = 섹션 개수', () => {
   assert.equal(song.sections[song.sections.length - 1].kind, 'outro');
 });
 
-check('모든 코드는 조성 스케일 안의 음으로만 이루어진다', () => {
+check('모든 코드는 조성(모드) 스케일 안의 음으로만 이루어진다 — 세컨더리 도미넌트만 의도적 반음', () => {
+  let secondarySeen = 0;
   for (const genre of GENRE_KEYS) {
-    const song = compose({ genre, seed: 21, length: 60, creativity: 90 });
-    const scalePcs = new Set(song.key.mode === 'major'
-      ? [0, 2, 4, 5, 7, 9, 11].map((s) => (song.key.tonicPc + s) % 12)
-      : [0, 2, 3, 5, 7, 8, 10].map((s) => (song.key.tonicPc + s) % 12));
-    for (const chord of song.barChords) {
-      for (const pc of chord.pcs) assert.ok(scalePcs.has(pc), `${genre}: 코드 ${chord.symbol}의 ${pc}가 스케일 밖`);
+    for (const seed of [21, 42, 20261216]) {
+      const song = compose({ genre, seed, length: 60, creativity: 90 });
+      for (const chord of song.barChords) {
+        const localKey = chord.localKey || song.key;
+        const scalePcs = new Set(theory.scalePcs(localKey));
+        if (chord.secondary) {
+          secondarySeen += 1;
+          continue; // V7/X (세컨더리 도미넌트)는 의도적으로 반음을 포함한다
+        }
+        for (const pc of chord.pcs) {
+          assert.ok(scalePcs.has(pc), `${genre} seed=${seed}: 코드 ${chord.symbol}의 ${pc}가 ${localKey.name} 스케일 밖`);
+        }
+      }
     }
   }
+  assert.ok(secondarySeen > 0, '세컨더리 도미넌트가 한 번도 안 나옴');
 });
 
 // ---------------------------------------------------------------------------

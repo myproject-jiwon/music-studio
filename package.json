@@ -4,6 +4,6 @@
   "type": "module",
   "description": "브라우저에서 도는 작곡 엔진 (정적 사이트, 빌드 없음)",
   "scripts": {
-    "test": "node test/engine.test.mjs"
+    "test": "node test/engine.test.mjs && node test/remix.test.mjs"
   }
 }

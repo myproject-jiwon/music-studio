@@ -68,7 +68,21 @@ export async function renderSong(song, hooks = {}) {
   const ctx = new Ctx(2, nTotal, SR);
 
   // --- 마스터 체인 --------------------------------------------------------
+  const arr = song.arrangement || null;
+  const introRegion = arr ? arr.regions.find((r) => r.id === 'intro') : null;
+  const dropRegion = arr ? arr.regions.find((r) => r.id === 'drop') : null;
+  const outroRegion = arr ? arr.regions.find((r) => r.id === 'outro') : null;
   const masterIn = ctx.createGain();
+  // 도입(닫힌 로우패스·작은 볼륨) → 하이라이트(활짝) → 후반(점점 닫히고 작아짐) 자동화
+  const arrLp = ctx.createBiquadFilter();
+  arrLp.type = 'lowpass';
+  arrLp.Q.value = 0.707;
+  arrLp.frequency.value = arr && dropRegion ? Number(arr.dropLowpass ?? 16000) : 16000;
+  const arrGain = ctx.createGain();
+  arrGain.gain.value = 1.0;
+  masterIn.connect(arrLp);
+  arrLp.connect(arrGain);
+
   const masterHp = ctx.createBiquadFilter();
   masterHp.type = 'highpass';
   masterHp.frequency.value = Number(mixCfg.master_highpass ?? 30);
@@ -84,11 +98,50 @@ export async function renderSong(song, hooks = {}) {
   air.gain.value = airDb;
   const fade = ctx.createGain();
 
-  masterIn.connect(masterHp);
+  arrGain.connect(masterHp);
   masterHp.connect(masterLp);
   masterLp.connect(air);
   air.connect(fade);
   fade.connect(ctx.destination);
+
+  // 구간별 필터·볼륨 자동화(도입은 서서히 열리고, 브레스 컷에서 뚝 끊긴 뒤 하이라이트에서 활짝 열린다)
+  if (arr) {
+    const maxFreq = 18000;
+    const clampFreq = (f) => Math.max(80, Math.min(maxFreq, Number(f) || 1000));
+    if (introRegion) {
+      const t0 = introRegion.startBeat * beatSec;
+      const cutT = arr.breathCut ? arr.breathCut.startBeat * beatSec : introRegion.endBeat * beatSec;
+      const tEnd = Math.max(t0 + 0.05, cutT);
+      arrGain.gain.setValueAtTime(Math.max(0.001, Number(arr.introGainStart ?? 0.5)), t0);
+      arrGain.gain.linearRampToValueAtTime(Math.max(0.01, Number(arr.introGainEnd ?? 0.8)), tEnd);
+      arrLp.frequency.setValueAtTime(clampFreq(arr.introLowpassStart ?? 600), t0);
+      arrLp.frequency.exponentialRampToValueAtTime(clampFreq(arr.introLowpassEnd ?? 3600), tEnd);
+      if (arr.breathCut) {
+        const c0 = arr.breathCut.startBeat * beatSec;
+        const c1 = arr.breathCut.endBeat * beatSec;
+        arrGain.gain.setValueAtTime(Math.max(0.01, Number(arr.introGainEnd ?? 0.8)), c0);
+        arrGain.gain.setValueAtTime(0.025, c0 + 0.008);
+        arrGain.gain.setValueAtTime(0.025, Math.max(c0 + 0.012, c1 - 0.004));
+        arrLp.frequency.setValueAtTime(clampFreq(Math.max(900, (arr.introLowpassEnd ?? 3600) * 0.45)), c0);
+      }
+    }
+    if (dropRegion) {
+      const d0 = dropRegion.startBeat * beatSec;
+      const d1 = dropRegion.endBeat * beatSec;
+      arrGain.gain.setValueAtTime(Math.max(0.01, Number(arr.dropGain ?? 1.0)), d0);
+      arrGain.gain.setValueAtTime(Math.max(0.01, Number(arr.dropGain ?? 1.0)), Math.max(d0 + 0.001, d1 - 0.001));
+      arrLp.frequency.setValueAtTime(clampFreq(arr.dropLowpass ?? 16000), d0);
+      arrLp.frequency.setValueAtTime(clampFreq(arr.dropLowpass ?? 16000), Math.max(d0 + 0.001, d1 - 0.001));
+    }
+    if (outroRegion) {
+      const o0 = outroRegion.startBeat * beatSec;
+      const o1 = outroRegion.endBeat * beatSec;
+      arrGain.gain.setValueAtTime(Math.max(0.01, Number(arr.outroGainStart ?? 0.78)), o0);
+      arrGain.gain.linearRampToValueAtTime(Math.max(0.01, Number(arr.outroGainEnd ?? 0.1)), o1);
+      arrLp.frequency.setValueAtTime(clampFreq(arr.outroLowpassStart ?? 8000), o0);
+      arrLp.frequency.exponentialRampToValueAtTime(clampFreq(arr.outroLowpassEnd ?? 420), o1);
+    }
+  }
 
   // 페이드 인/아웃(코사인 램프)
   const fadeIn = Number(mixCfg.fade_in ?? 1.0);
@@ -145,6 +198,21 @@ export async function renderSong(song, hooks = {}) {
   let done = 0;
   let lastYield = performance.now();
 
+  // 하이라이트 사이드체인 펌핑: 킥이 칠 때 패드·코드·아르페지오를 눌러줬다가 풀어 준다.
+  const sidechainRoles = new Set(['pad', 'chords', 'arp']);
+  let dropKickSecs = [];
+  if (arr && arr.sidechain && dropRegion) {
+    const drumsTrack = song.tracks.find((t) => t.role === 'drums');
+    if (drumsTrack) {
+      dropKickSecs = [...new Set(drumsTrack.notes
+        .filter((n) => (n.drum === 'kick' || n.drum === 'pulse') && n.start >= dropRegion.startBeat - 1e-6 && n.start < dropRegion.endBeat - 1e-6)
+        .map((n) => Math.round(n.start * beatSec * 1000) / 1000))].sort((a, b) => a - b);
+    }
+  }
+  const outroStartSec = outroRegion ? outroRegion.startBeat * beatSec : null;
+  const outroEndSec = outroRegion ? Math.min(totalSec, outroRegion.endBeat * beatSec) : null;
+  const wetBoost = arr ? Number(arr.outroWetBoost ?? 1.5) : 1.0;
+
   for (const tr of song.tracks) {
     const trackGain = ctx.createGain();
     trackGain.gain.value = tr.gain;
@@ -153,6 +221,21 @@ export async function renderSong(song, hooks = {}) {
     panner.pan.value = Math.max(-1, Math.min(1, tr.pan));
 
     let node = trackGain;
+    if (arr && arr.sidechain && dropRegion && sidechainRoles.has(tr.role) && dropKickSecs.length) {
+      const pump = ctx.createGain();
+      pump.gain.value = 1.0;
+      if (dropKickSecs[0] > 0.002) pump.gain.setValueAtTime(1.0, 0);
+      for (let i = 0; i < dropKickSecs.length; i++) {
+        const k = dropKickSecs[i];
+        const nextK = i + 1 < dropKickSecs.length ? dropKickSecs[i + 1] : dropRegion.endBeat * beatSec;
+        if (k < 0 || k >= totalSec) continue;
+        const rampDur = Math.min(0.30 * beatSec, Math.max(0.025, (nextK - k) * 0.70));
+        pump.gain.setValueAtTime(0.60, k);
+        pump.gain.linearRampToValueAtTime(1.0, Math.min(totalSec - 0.001, k + rampDur));
+      }
+      node.connect(pump);
+      node = pump;
+    }
     if (tr.lowpass || tr.highpass) {
       const filter = ctx.createBiquadFilter();
       if (tr.lowpass && tr.highpass) {
@@ -189,6 +272,11 @@ export async function renderSong(song, hooks = {}) {
       feedback.gain.value = 0.35;
       const wet = ctx.createGain();
       wet.gain.value = tr.delay;
+      if (outroStartSec !== null && outroEndSec !== null && outroEndSec > outroStartSec && wetBoost > 1) {
+        if (outroStartSec > 0.001) wet.gain.setValueAtTime(tr.delay, 0);
+        wet.gain.setValueAtTime(tr.delay, outroStartSec);
+        wet.gain.linearRampToValueAtTime(Math.min(1, tr.delay * wetBoost), outroEndSec);
+      }
       panner.connect(delayNode);
       delayNode.connect(feedback);
       feedback.connect(delayNode);
@@ -200,6 +288,11 @@ export async function renderSong(song, hooks = {}) {
     if (tr.reverb > 0) {
       const send = ctx.createGain();
       send.gain.value = tr.reverb;
+      if (outroStartSec !== null && outroEndSec !== null && outroEndSec > outroStartSec && wetBoost > 1) {
+        if (outroStartSec > 0.001) send.gain.setValueAtTime(tr.reverb, 0);
+        send.gain.setValueAtTime(tr.reverb, outroStartSec);
+        send.gain.linearRampToValueAtTime(Math.min(1, tr.reverb * wetBoost), outroEndSec);
+      }
       panner.connect(send);
       send.connect(reverbIn);
     }
